@@ -6,6 +6,7 @@ from core.logger import get_logger
 from core.memory import SessionState
 from core.telemetry import log_call, log_token_usage
 from prompts.formatter import PromptFormatter
+from models.db_context import DatabaseContext
 
 logger = get_logger(__name__)
 
@@ -16,7 +17,7 @@ class SqlCriticAgent:
         self.model = model
 
     @log_call
-    def evaluate_logic(self, query: str, db_schema: str,db_context:str, sql: str, output: str, session: SessionState) -> SQLCriticVerdict:
+    def evaluate_logic(self, query: str, db_schema: str,db_context:DatabaseContext,coder_info:str,sql_query: str, output: str, session: SessionState) -> SQLCriticVerdict:
         history_section = PromptFormatter.format_history(session)
 
         critic_prompt = f"""
@@ -41,16 +42,21 @@ class SqlCriticAgent:
             to 0 is wrong (it silently zeroes real values); defaulting a missing discount to 0 is fine.
             - If rows are excluded via NULL filtering, confirm that's acknowledged somewhere. Silent, unacknowledged 
             exclusion should fail the review.
-
+            - Check whether the coder's stated intent in CODER STATED INTENT matches what the query actually does.
+            If the stated intent is reasonable but the SQL doesn't implement it, reject with a critique that names
+            the mismatch. If the intent itself is wrong (e.g., defends a NULL-unsafe expression), reject on intent.
+            - Reject queries that hardcode literal values from SESSION HISTORY instead of computing them from the database.
             Return your verdict using the provided response schema.
 
             {PromptFormatter.build_section("CURRENT USER REQUEST", query)}
 
             {PromptFormatter.build_section("DATABASE SCHEMA", db_schema)}
 
-            {PromptFormatter.build_section("Database Context",db_context)}
+            {PromptFormatter.build_section("Database Context",PromptFormatter.format_db_context(db_context))}
 
-            {PromptFormatter.build_section("GENERATED SQL", sql)}
+            {PromptFormatter.build_section("CODER STATED INTENT", coder_info or "No intent provided.")}
+
+            {PromptFormatter.build_section("GENERATED SQL", sql_query)}
 
             {PromptFormatter.build_section("QUERY OUTPUT", output)}
 
@@ -58,11 +64,15 @@ class SqlCriticAgent:
 
     
             """
-
-        response = self.client.models.generate_content(
-            model=self.model,
-            contents=critic_prompt,
-            config=types.GenerateContentConfig(response_mime_type="application/json", response_schema=SQLCriticVerdict)
-        )
-        log_token_usage(response, "sql_critic")
-        return SQLCriticVerdict.model_validate_json(response.text)
+        try:
+            response = self.client.models.generate_content(
+                model=self.model,
+                contents=critic_prompt,
+                config=types.GenerateContentConfig(response_mime_type="application/json", response_schema=SQLCriticVerdict)
+            )
+            log_token_usage(response, "sql_critic")
+            logger.info("Critic review cycle concluded",extra={"extra_data": {"session_id": session.session_id}})
+            return SQLCriticVerdict.model_validate_json(response.text)
+        except Exception as e:
+            logger.error(f"SQL Critic Evaluation failed: {e}", exc_info=True)
+            raise

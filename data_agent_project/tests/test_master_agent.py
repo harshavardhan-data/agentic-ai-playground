@@ -5,7 +5,7 @@ from tools.registry import registry
 from unittest.mock import MagicMock,patch
 # from core.memory import SessionState
 from core.context import ContextBuilder
-from tools import schema_tools
+from data_agent_project.tools import db_introspector
 
 # context=OrchestratorContext(
 #         user_query="Calculate Revenue",

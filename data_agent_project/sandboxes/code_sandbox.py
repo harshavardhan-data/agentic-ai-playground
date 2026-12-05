@@ -1,50 +1,52 @@
 import ast
-import io
 import re
 import pickle
-import traceback
-import contextlib
-import time
-import multiprocessing as mp
-from typing import Any, Dict, Tuple
-import pandas as pd
+from typing import Any, Dict
 from models.execution_results import PythonExecutionResult
+import os,signal,subprocess,tempfile,sys
 
 class SecurityException(Exception):
     """Custom exception for AST security violations."""
     pass
 
 
-def _worker(code: str, state_bytes: bytes, result_queue: mp.Queue) -> None:
-    """
-    Runs INSIDE the child process. Completely separate memory space
-    from your main app.
-    """
-    start_time=time.perf_counter()
-    state = pickle.loads(state_bytes)
-    output_buffer = io.StringIO()
-    try:
-        with contextlib.redirect_stdout(output_buffer):
-            exec(code, state)
+# def _worker(code: str, state_bytes: bytes, result_queue: mp.Queue) -> None:
+#     """
+#     Runs INSIDE the child process. Completely separate memory space
+#     from your main app.
+#     """
+#     start_time=time.perf_counter()
+#     output_buffer = io.StringIO()
+#     try:
+#         state = pickle.loads(state_bytes)
+#         state.setdefault("pd", pd) 
+#         with contextlib.redirect_stdout(output_buffer):
+#             exec(code, state)
 
-        # Only keep picklable, "data-like" values before sending state back.
-        # Modules/functions the code may have imported aren't picklable
-        # and aren't state we care about persisting anyway.
-        clean_state = {}
-        for k, v in state.items():
-            if k == "__builtins__":
-                continue
-            try:
-                pickle.dumps(v)
-                clean_state[k] = v
-            except Exception as e:
-                continue
+#         # Only keep picklable, "data-like" values before sending state back.
+#         # Modules/functions the code may have imported aren't picklable
+#         # and aren't state we care about persisting anyway.
+#         clean_state = {}
+#         state.pop("df",None)
+#         for k, v in state.items():
+#             if k == "__builtins__":
+#                 continue
+#             try:
+#                 pickle.dumps(v)
+#                 clean_state[k] = v
+#             except Exception as e:
+#                 continue
 
-        execution_time_ms = (time.perf_counter() - start_time) * 1000
-        result_queue.put(("success", output_buffer.getvalue(), pickle.dumps(clean_state),execution_time_ms))
-    except Exception:
-        execution_time_ms = (time.perf_counter() - start_time) * 1000
-        result_queue.put(("error", traceback.format_exc(), None,execution_time_ms))
+#         try:
+#             state_blob = pickle.dumps(clean_state)   # the put payload can fail here
+#         except Exception:
+#             raise  
+
+#         execution_time_ms = (time.perf_counter() - start_time) * 1000
+#         result_queue.put(("success", output_buffer.getvalue(), state_blob,execution_time_ms))
+#     except Exception:
+#         execution_time_ms = (time.perf_counter() - start_time) * 1000
+#         result_queue.put(("error", traceback.format_exc(), None,execution_time_ms))
 
 class CodeSandbox:
     BANNED_IMPORTS = {"os", "sys", "subprocess", "shutil", "requests", "socket","pathlib"}
@@ -75,66 +77,110 @@ class CodeSandbox:
                     raise SecurityException(f"Banned function '{node.func.id}()' detected.")
 
 
-    @staticmethod
-    def build_schema_string(df: pd.DataFrame) -> str:
-        """Same idea as your hand-written mock_schema in __main__, generated for real."""
-        # Capture structural details
-        columns_and_types=df.dtypes.to_dict()
-        missing_values=df.isnull().sum()
-
-        schema_summary = "Dataset Schema Information:\n"
-
-        for col, dtype in columns_and_types.items():
-            schema_summary += f"- Column: {col} | Type: {dtype}"
-
-            if missing_values[col] > 0:
-                schema_summary += f" | Missing Values: {missing_values[col]}"
-
-            schema_summary += "\n"
-
-        return schema_summary
 
     @classmethod
-    def execute(cls, code: str, global_vars: Dict[str, Any], timeout: int = 10) -> Tuple[bool, str]:
+    def execute(cls, code: str, global_vars: Dict[str, Any], timeout: int = 10) -> PythonExecutionResult:
         """
-        Returns (Success_Bool, Output_or_Error_String).
-        Runs the code in an isolated subprocess with a hard timeout.
-        On success, global_vars is updated in place (same contract as before).
+        Executes against an isolated candidate state.
+
+        Does not modify global_vars.
+        Successful execution returns candidate_state for later approval.
         """
 
         sanitized = cls.clean_code(code)
 
         try:
             cls.verify_safety(sanitized)
+
         except SecurityException as e:
-            return PythonExecutionResult.failure(error_message=f"Security Issue :{str(e)} ")
+            return PythonExecutionResult.failure(
+                error_message=f"Security Issue: {e}"
+            )
+
+        except SyntaxError as e:
+            return PythonExecutionResult.failure(
+                error_message=f"Syntax Error: {e}"
+            )
 
         try:
-            state_bytes = pickle.dumps(global_vars)
+            payload_bytes=pickle.dumps({"code":sanitized,"global_vars":global_vars})
+            # state_bytes = pickle.dumps(global_vars)
         except Exception as e:
-            return PythonExecutionResult.failure(error_message=f"Possible Serialization Issue : {str(e)}")
+            return PythonExecutionResult.failure(
+                error_message=f"Possible Serialization Issue: {e}"
+            )
 
-        result_queue: mp.Queue = mp.Queue()
-        proc = mp.Process(target=_worker, args=(sanitized, state_bytes, result_queue))
-        proc.start()
-        proc.join(timeout)
+        in_path=""
+        out_path=""
+        try:
+            with tempfile.NamedTemporaryFile(delete=False,suffix=".pkl") as in_file:
+                in_file.write(payload_bytes)
+                in_path=in_file.name
 
-        if proc.is_alive():
-            proc.terminate()
-            proc.join()
-            return PythonExecutionResult.failure(error_message=f"Execution timed out after {timeout} seconds (possible infinite loop).",
-                                                 execution_time_ms=timeout*1000,)
+            with tempfile.NamedTemporaryFile(delete=False,suffix=".pkl") as out_file:
+                out_path=out_file.name
 
-        if result_queue.empty():
-            return PythonExecutionResult.failure(error_message="Process exited without returning a result (it may have crashed unexpectedly).",
-                                                 execution_time_ms=timeout*1000,)
 
-        status, payload, new_state_bytes ,execution_time_ms = result_queue.get()
+            runner_path=os.path.join(os.path.dirname(__file__),"_worker_runner.py")
 
-        if status == "error":
-            return PythonExecutionResult.failure(error_message=payload, execution_time_ms=execution_time_ms)
 
-        # Success: merge the updated state back in, same as your old in-place mutation
-        new_state = pickle.loads(new_state_bytes)
-        global_vars.update(new_state)
-        return PythonExecutionResult.ok(result=payload.strip(), execution_time_ms=execution_time_ms)
+            proc=subprocess.Popen([sys.executable,runner_path,in_path,out_path],stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                                  text=True,start_new_session=(os.name=="posix"),)
+
+
+            try:
+                _, stderr = proc.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                if os.name == "posix":
+                    try:
+                        pgid = os.getpgid(proc.pid)
+                        os.killpg(pgid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                else:
+                    proc.kill()
+                proc.communicate()
+                return PythonExecutionResult.failure(
+                    error_message=f"Execution timed out after {timeout} seconds.",
+                    execution_time_ms=timeout * 1000,
+                )
+
+            if not os.path.exists(out_path) or os.path.getsize(out_path) == 0:
+                    stderr_snippet = (stderr or "").strip()[:500]
+                    return PythonExecutionResult.failure(
+                        error_message=(
+                            f"Worker crashed (exit code {proc.returncode}): {stderr_snippet}"
+                            ),
+                            execution_time_ms=timeout * 1000,
+                        )
+            with open(out_path, "rb") as f:
+                    res = pickle.load(f)
+
+            if res["status"] == "error":
+                return PythonExecutionResult.failure(
+                    error_message=res["payload"],
+                    execution_time_ms=res["ms"],
+                )
+            candidate_state = pickle.loads(res["state"]) if res["state"] else {}
+            return PythonExecutionResult.ok(
+                    result=res["payload"],
+                    execution_time_ms=res["ms"],
+                    candidate_state=candidate_state,
+                )
+
+        except subprocess.TimeoutExpired:
+            return PythonExecutionResult.failure(
+                error_message=f"Execution timed out after {timeout} seconds.",
+                execution_time_ms=timeout * 1000,
+            )
+        except Exception as e:
+            return PythonExecutionResult.failure(
+                error_message=f"Sandbox execution failure: {e}"
+            )
+        finally:
+            for path in (in_path, out_path):
+                if path:
+                    try:
+                        os.unlink(path)
+                    except OSError:
+                        pass

@@ -8,6 +8,8 @@ class PipelineStage(str,Enum):
     CRITIC_EVALUATION = "critic_evaluation"
     SUMMARIZATION = "summarization"
     MEMORY_PERSISTENCE = "memory_persistence"
+    CONTEXT_LOADING = "context not loaded"
+    LIMIT_EXHAUSTION="pipeline limit exhausted"
 
 
 class BaseToolException(Exception):

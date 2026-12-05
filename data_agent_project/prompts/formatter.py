@@ -105,13 +105,21 @@ class PromptFormatter:
     @staticmethod
     def format_db_context(context:DatabaseContext) -> str:
         views_str = "\n".join(f"- {v}" for v in context.views) if context.views else "None"
-        temp_str = "\n".join(f"- {t}" for t in context.temporary_tables) if context.temporary_tables else "None"
         return f"""SQL Dialect: {context.dialect}
         Database: {context.database_name}
-        Execution Mode: {context.execution_mode}
         Available Views:
         {views_str}
-        Temporary Tables:
-        {temp_str}
         Maximum Rows Returned: {context.max_rows}"""
+
+    @staticmethod
+    def format_sql_result(result) -> str:                           
+        if not result.success:
+            return f"SQL execution failed: {result.error_message}"
+        if not result.rows:
+            return f"Query returned 0 rows. Columns: {', '.join(result.columns) or 'none'}"
+        cols = result.columns
+        header = " | ".join(cols)
+        sep = " | ".join("---" for _ in cols)
+        body = "\n".join(" | ".join(str(v) for v in row) for row in result.rows)
+        return f"{header}\n{sep}\n{body}\n{len(result.rows)} rows"
         

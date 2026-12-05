@@ -2,6 +2,7 @@ from core.logger import get_logger
 from google import genai
 from google.genai import types
 from typing import List
+from core.scoping import scope_view
 from core.context import OrchestratorContext
 from core.memory import SessionState,BaseSessionStore
 from prompts.master_prompt import MasterPrompt
@@ -50,6 +51,7 @@ class MasterAgent:
             tool_results=self._execute_tool_calls(response.function_calls,session,memory,)
             for result in tool_results:
                 if result.status == ToolStatus.FATAL_ERROR:
+                    logger.error(f"Fatal tool failure: {result.tool_name} {result.error_msg}", exc_info=True)
                     raise RuntimeError(f"Fatal tool failure : {result.tool_name}  \nWith : {result.error_msg}")
 
                 elif result.status == ToolStatus.RECOVERABLE_ERROR:
@@ -59,13 +61,13 @@ class MasterAgent:
                 elif result.status == ToolStatus.SUCCESS:
                     logger.info(f"Tool '{result.tool_name}' executed successfully.")
 
-                if has_recoverable_error:
-                    recovery_nudge = ("[SYSTEM DIRECTIVE]: One or more tool calls failed in the step above. "  
-                                    "Do NOT repeat the exact same tool call parameters. "
-                                    "Re-evaluate your reasoning before generating the next step.Only retry if appropriate"
-                                    )
+            if has_recoverable_error:
+                recovery_nudge = ("[SYSTEM DIRECTIVE]: One or more tool calls failed in the step above. "  
+                                "Do NOT repeat the exact same tool call parameters. "
+                                "Re-evaluate your reasoning before generating the next step.Only retry if appropriate"
+                                )
 
-                response=self._send_tool_results(chat,tool_results,recovery_nudge)
+            response=self._send_tool_results(chat,tool_results,recovery_nudge)
             
             
         logger.info("Planning Completed")
@@ -97,6 +99,18 @@ class MasterAgent:
             tool_name=call.name
             model_args=call.args or {}
 
+            spec=self.registry.tool_specs.get(call.name)
+            scope=spec.scope if spec else "shared"
+
+            scoped_session=SessionState(
+                session_id=session.session_id,
+                history=session.history,
+                sandbox_state=scope_view(session.sandbox_state,scope),
+            )
+
+
+            logger.info(f"Passed Scope : SCOPE:{scope} : Vars:{scoped_session.sandbox_state.keys()}")
+
             logger.info(
                 f"Gemini proposed tool '{tool_name}' "
                 f"with args: {model_args}"
@@ -109,7 +123,7 @@ class MasterAgent:
             )
 
             tool_context = ToolContext(
-                session=session,
+                session=scoped_session,
                 memory=memory,
                 client=self.client  # <--- Injected directly from the Master
             )
@@ -118,6 +132,9 @@ class MasterAgent:
                 arguments=model_args,
                 tool_context=tool_context
             )
+
+            if result.success:
+                session.sandbox_state.update(scoped_session.sandbox_state)
 
             results.append(result)
 
@@ -136,11 +153,12 @@ class MasterAgent:
                         "tool_name":result.tool_name,
                         "output":result.output,
                         "error":result.error_msg,
-                        "status":result.status,
+                        "status":result.status.value if isinstance(result.status,ToolStatus) else result.status,
                     },
                 )
             )
-        parts.append(recovery_nudge)
+        if recovery_nudge:
+            parts.append(recovery_nudge)
         return chat.send_message(parts)
     
 

@@ -14,5 +14,5 @@ class SqlResponse(BaseModel):
 
 class SQLCriticVerdict(BaseModel):
     is_correct: bool = Field(description="True if the query succeeded AND answers the user's question.False if it misses math,logic,filters")
-    critique: str = Field(description="Feedback on what went wrong or confirmation of success")
+    critique: str = Field(default="",description="Feedback on what went wrong or confirmation of success")
 

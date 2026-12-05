@@ -1,7 +1,7 @@
 from tools.registry import registry
 from models.tool_context import ToolContext
 from core.memory import SessionState
-from core.sqlite_memory import SqliteSessionStore
+from data_agent_project.core.postgres_memory import SqliteSessionStore
 
 
 session=SessionState(session_id="mayya123",history=[])

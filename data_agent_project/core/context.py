@@ -7,7 +7,7 @@ class OrchestratorContext:
     conversation_summary : str
     recent_history: str
     available_resources: list[str]
-    available_tools: list[str]
+    available_tools: list["AvailableResource"]
     available_scopes: list[str]
 
 
@@ -39,8 +39,8 @@ class ContextBuilder:
             resources.append(AvailableResource(type="dataframe",description="An uploaded tabular dataframe is available"))
             scopes.append("data")
 
-        if "db_path" in session.sandbox_state:
-            resources.append(AvailableResource(type="database",description="Sqlite Database available"))
+        if "db_ref" in session.sandbox_state:
+            resources.append(AvailableResource(type="database",description="a read-only PostgreSQL database is available"))
             scopes.append("sql")
 
         tools=registry.list_tool_names(scopes)

@@ -26,7 +26,7 @@ def temp_db(tmp_path):
 def make_session(temp_db, session_id="s1"):
     memory = InMemorySessionStore()
     session = memory.get_session(session_id)
-    session.sandbox_state["db_path"] = temp_db
+    session.sandbox_state["db_ref"] = temp_db
     return memory, session
 
 def fake_coder(sql_responses):

@@ -14,6 +14,7 @@ def run_sql_analysis(user_query:str,__context:ToolContext) -> Any:
         The user's original natural-language analytical request.
         Pass it as the request itself, not as generated SQL.
         The SQL specialist is responsible for generating SQL.
+        Only database related questions should be passed to this
     """
     return run_sql_healing_pipeline(user_query=user_query,session=__context.session,memory=__context.memory,client=__context.client)
 

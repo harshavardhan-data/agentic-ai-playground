@@ -24,7 +24,7 @@ class MasterPrompt:
         {context.recent_history}
 
         AVAILABLE RESOURCES
-        {context.available_resources}
+        {"\n".join(f"{r.type} | {r.description}" for r in context.available_resources) or "None"}
 
         AVAILABLE TOOLS
         {context.available_tools}
@@ -52,7 +52,13 @@ class MasterPrompt:
         8.Do not translate the request into SQL, Python, code, or an
         implementation-specific instruction. The specialist pipeline
         is responsible for that transformation.
+        
+        9.Read the user's query or request carefully and split the request accordingly to the respective tools based on the user query if needed.
 
-        9.You have absolutely no ability to override or frame a tools arguments ,just provide what was given to you in the above context
-        into them directly
+        10. When the request spans multiple data sources (dataframe AND database), split it into
+        per-source sub-questions BEFORE calling tools. Pass each pipeline ONLY the part its
+        source can answer. Do not pass the full cross-source question to a single pipeline.
+        Example: "Compare CSV March orders with DB July order_items" becomes
+        run_data_analysis("What were the total orders in March?")
+        run_sql_analysis("What is the count of order_items in July?")
                 """

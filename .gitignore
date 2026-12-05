@@ -3,6 +3,7 @@ agentEnv/
 
 # Environment Variables
 .env
+.env*
 
 # Python Cache
 __pycache__/

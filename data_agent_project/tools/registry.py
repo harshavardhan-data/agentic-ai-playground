@@ -117,9 +117,9 @@ class ToolRegistry:
         except BaseToolException as e:
             logger.error(
                 f"Tool '{tool_name}' failed purposefully.", 
-                extra={"error_status": e.status.value, "metadata": e.metadata}
+                extra={"extra_data":{"error_status": e.status, "metadata": e.metadata}},exc_info=True
             )
-            return ToolExecutionResult.failure(tool_name=tool_name,error_msg=str(e),status=e.status.value)
+            return ToolExecutionResult.failure(tool_name=tool_name,error_msg=str(e),status=e.status)
         except Exception as e:
             # THIS is your true fallback for unhandled bugs (e.g., a TypeError, IndexError)
             logger.error(f"Unexpected crash in tool '{tool_name}'", exc_info=True)

@@ -10,5 +10,5 @@ class SchemaInspectionInput(BaseModel):
     model_config=ConfigDict(extra="forbid")
 
 
-class DataFrameInspectionInput(BaseModel):
+class DataFrameProfileInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
